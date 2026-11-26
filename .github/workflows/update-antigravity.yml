@@ -1,0 +1,161 @@
+name: Build Antigravity Pacman Package & Update Repo
+
+on:
+  schedule:
+    - cron: '0 6 * * *' # Check daily at 06:00 UTC
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      force_build:
+        description: 'Force rebuild even if version matches'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  check-and-build:
+    name: Sync with Upstream Google & Build Package
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check Upstream Google Download Page
+        id: check_upstream
+        run: |
+          set -euo pipefail
+          echo "Checking antigravity.google/download?os=linux for latest release..."
+          HTML=$(curl -fsSL "https://antigravity.google/download?os=linux")
+          X64_URL=$(printf '%s\n' "$HTML" | grep -oE 'https://storage\.googleapis\.com/antigravity-public/antigravity-hub/[0-9]+\.[0-9]+\.[0-9]+-[0-9]+/linux-x64/Antigravity\.tar\.gz' | head -n1)
+          if [ -z "$X64_URL" ]; then
+            echo "Failed to find linux-x64 Antigravity.tar.gz URL on download page" >&2
+            exit 1
+          fi
+
+          VER_BUILD=$(printf '%s\n' "$X64_URL" | sed -E 's#.*/antigravity-hub/([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)/linux-x64/.*#\1#')
+          UPSTREAM_VER="${VER_BUILD%%-*}"
+          UPSTREAM_BUILD="${VER_BUILD#*-}"
+
+          CUR_VER=$(grep -E '^[[:space:]]*pkgver=' PKGBUILD | head -n1 | cut -d= -f2 | tr -d "'\" ")
+          CUR_BUILD=$(grep -E '^[[:space:]]*_build=' PKGBUILD | head -n1 | cut -d= -f2 | tr -d "'\" ")
+
+          echo "Current PKGBUILD: ${CUR_VER} (build ${CUR_BUILD})"
+          echo "Upstream Google:  ${UPSTREAM_VER} (build ${UPSTREAM_BUILD})"
+
+          UPSTREAM_UPDATED="false"
+          if [ "$UPSTREAM_VER" != "$CUR_VER" ] || [ "$UPSTREAM_BUILD" != "$CUR_BUILD" ]; then
+            echo "New upstream release detected! Updating PKGBUILD..."
+            ARM_URL="https://storage.googleapis.com/antigravity-public/antigravity-hub/${UPSTREAM_VER}-${UPSTREAM_BUILD}/linux-arm/Antigravity.tar.gz"
+            curl -fsSL "$X64_URL" -o /tmp/antigravity-x64.tar.gz
+            curl -fsSL "$ARM_URL" -o /tmp/antigravity-arm.tar.gz
+            B2_X64=$(b2sum /tmp/antigravity-x64.tar.gz | awk '{print $1}')
+            B2_ARM=$(b2sum /tmp/antigravity-arm.tar.gz | awk '{print $1}')
+            rm -f /tmp/antigravity-x64.tar.gz /tmp/antigravity-arm.tar.gz
+
+            sed -i -E "s/^pkgver=.*/pkgver=${UPSTREAM_VER}/" PKGBUILD
+            sed -i -E "s/^pkgrel=.*/pkgrel=1/" PKGBUILD
+            sed -i -E "s/^_build=.*/_build=${UPSTREAM_BUILD}/" PKGBUILD
+            sed -i -E "s/^b2sums_x86_64=.*/b2sums_x86_64=('${B2_X64}')/" PKGBUILD
+            sed -i -E "s/^b2sums_aarch64=.*/b2sums_aarch64=('${B2_ARM}')/" PKGBUILD
+
+            UPSTREAM_UPDATED="true"
+          fi
+
+          echo "upstream_updated=${UPSTREAM_UPDATED}" >> "$GITHUB_OUTPUT"
+
+      - name: Commit Upstream Updates to Main
+        if: steps.check_upstream.outputs.upstream_updated == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add PKGBUILD
+          PKGVER=$(grep -E '^[[:space:]]*pkgver=' PKGBUILD | head -n1 | cut -d= -f2 | tr -d "'\" ")
+          PKGREL=$(grep -E '^[[:space:]]*pkgrel=' PKGBUILD | head -n1 | cut -d= -f2 | tr -d "'\" ")
+          git commit -m "chore(upstream): bump antigravity to ${PKGVER}-${PKGREL}"
+          git push origin main
+
+      - name: Check Existing Package Version in Release
+        id: check_release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          PKGVER=$(grep -E '^[[:space:]]*pkgver=' PKGBUILD | head -n1 | cut -d= -f2 | tr -d "'\" ")
+          PKGREL=$(grep -E '^[[:space:]]*pkgrel=' PKGBUILD | head -n1 | cut -d= -f2 | tr -d "'\" ")
+          TARGET_PKG="antigravity-${PKGVER}-${PKGREL}-x86_64.pkg.tar.zst"
+          echo "pkgver=${PKGVER}" >> "$GITHUB_OUTPUT"
+          echo "pkgrel=${PKGREL}" >> "$GITHUB_OUTPUT"
+          echo "target_pkg=${TARGET_PKG}" >> "$GITHUB_OUTPUT"
+
+          EXISTS="false"
+          if gh release view repo -R "${{ github.repository }}" >/dev/null 2>&1; then
+            if gh release view repo -R "${{ github.repository }}" --json assets -q ".assets[].name" | grep -qx "${TARGET_PKG}"; then
+              EXISTS="true"
+            fi
+          fi
+          echo "exists=${EXISTS}" >> "$GITHUB_OUTPUT"
+          echo "Target package: ${TARGET_PKG}"
+          echo "Package exists in release: ${EXISTS}"
+
+      - name: Build Arch Linux Package & Update Repo DB
+        if: ${{ inputs.force_build == true || steps.check_release.outputs.exists != 'true' || steps.check_upstream.outputs.upstream_updated == 'true' || github.event_name == 'push' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ARCH_REPO="${GITHUB_WORKSPACE}/arch_repo"
+          BUILD_DIR="${GITHUB_WORKSPACE}/build_dir"
+          mkdir -p "${ARCH_REPO}" "${BUILD_DIR}"
+
+          cp -a PKGBUILD antigravity.desktop antigravity.png antigravity.sh "${BUILD_DIR}/"
+
+          cd "${ARCH_REPO}"
+          if gh release view repo -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release download repo -R "${{ github.repository }}" -p "custom-antigravity.db.tar.gz" -p "custom-antigravity.files.tar.gz" 2>/dev/null || true
+          fi
+
+          docker run --rm \
+            -v "${BUILD_DIR}":/build \
+            -v "${ARCH_REPO}":/repo \
+            -w /build \
+            archlinux:latest bash -c '
+              set -euxo pipefail
+
+              pacman -Sy --noconfirm archlinux-keyring
+              pacman -S --noconfirm --needed base-devel git sudo pacman-contrib
+
+              useradd -m -s /bin/bash builder
+              echo "builder ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/builder
+              chmod 0440 /etc/sudoers.d/builder
+              chown -R builder:builder /build /repo
+
+              su builder -c "makepkg -s --noconfirm --clean"
+
+              cp -f /build/antigravity-*.pkg.tar.zst /repo/
+              chown -R root:root /repo
+
+              cd /repo
+              PKG_FILE=$(ls antigravity-*.pkg.tar.zst | sort -V | tail -n 1)
+              repo-remove custom-antigravity.db.tar.gz antigravity || true
+              repo-add -R custom-antigravity.db.tar.gz "${PKG_FILE}"
+
+              rm -f custom-antigravity.db custom-antigravity.files
+              cp -f custom-antigravity.db.tar.gz custom-antigravity.db
+              cp -f custom-antigravity.files.tar.gz custom-antigravity.files
+            '
+
+          cd "${ARCH_REPO}"
+          echo "Publishing repository assets:"
+          ls -la
+          if gh release view repo -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload repo * -R "${{ github.repository }}" --clobber
+          else
+            gh release create repo * -R "${{ github.repository }}" \
+              --title "Antigravity Arch Linux Repository" \
+              --notes "Automated Pacman repository for Google Antigravity on Arch Linux pulling directly from antigravity.google. Add this repo to /etc/pacman.conf to receive automated updates on 'pacman -Syu'."
+          fi
