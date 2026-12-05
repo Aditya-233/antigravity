@@ -35,14 +35,14 @@ options=(!strip !debug)
 source=(antigravity.desktop
         antigravity.png
         antigravity.sh)
-_build=6251994718011392
+_build=4725664708952064
 source_x86_64=(Antigravity-$pkgver-x86_64.tar.gz::https://storage.googleapis.com/antigravity-public/antigravity-hub/$pkgver-$_build/linux-x64/Antigravity.tar.gz)
 source_aarch64=(Antigravity-$pkgver-aarch64.tar.gz::https://storage.googleapis.com/antigravity-public/antigravity-hub/$pkgver-$_build/linux-arm/Antigravity.tar.gz)
 b2sums=('ec2c74f0e6f2458f2ef1c67b1321c058a3f7c422e364d8871a0a933220ec52ee5736e449cb797b6f135cff1f4adfe6f81e0fdbc76d3ec67c245aea002b8577d8'
         '772849ebf4574dccc7d2fc30751baed10b4a5d4091c524f3d69938192387693501c0c54ea5b43fa2ed382f70ecdff369a4c65ce3d0f778c68712fa0c2b5e84b8'
         '32b6f87ecf027a1e091e645910f42dba27470d6a6fc6a3b54722c0889e4c81f91a01471778a4058f28c320e114a495ac454b41a37972030511d583b0c8e78f59')
-b2sums_aarch64=('10cc3eaa359d8310f95d11e2d37d37ebaf17bc521aba89d5ab5c86281380d2faa0595741b6f65b07873c9049e4f399131172ec3cb0838a410a5a37e9c19be5e6')
-b2sums_x86_64=('361c286f9442411ab8aff3ce58147609b0387b1bf171ecfffbe0aa66c6bd972ea1980050c1136f8eb6351f3f2db174371fa77e8f5c191ada3c7cf1418b5838e1')
+b2sums_aarch64=('0ee2fea4c899f018121db121120dfdb8f8fc8224553b016fc7eac177c48b703f27eb23a9055e62e7ce2aa21565608eed81f5b19017e9a080b3c60a2ef2fcc2a8')
+b2sums_x86_64=('b51410e43e4c6febad25039db76d65e26202097b18823a7eeda6f78b2d72ce7c8a42a2323b630e38146d116e66b8a89180bf2919d7ce6251724f68c28819b556')
 
 package() {
     install -d "$pkgdir/opt"
